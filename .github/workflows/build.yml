@@ -1,1 +1,68 @@
+name: OpenWrt RT-N14U minimal
 
+on:
+  workflow_dispatch:
+
+env:
+  VERSION: "25.12.7"
+  PROFILE: asus_rt-n14u
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install dependensi
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses-dev zlib1g-dev \
+            gawk gettext libssl-dev xsltproc rsync wget unzip python3 zstd file
+
+      - name: Download ImageBuilder + cek checksum
+        run: |
+          BASE="https://downloads.openwrt.org/releases/$VERSION/targets/ramips/mt7620"
+          IB="openwrt-imagebuilder-$VERSION-ramips-mt7620.Linux-x86_64.tar.zst"
+          wget -q "$BASE/$IB" "$BASE/sha256sums"
+          grep "$IB" sha256sums | sha256sum -c -
+          mkdir ib
+          tar --zstd -xf "$IB" -C ib --strip-components=1
+
+      - name: Siapkan konfigurasi boot pertama
+        env:
+          ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
+        run: |
+          # Wajib: WAN terbuka tanpa password = siapa pun bisa jadi root
+          if [ ${#ROOT_PASSWORD} -lt 12 ]; then
+            echo "Secret ROOT_PASSWORD belum ada atau kurang dari 12 karakter"
+            exit 1
+          fi
+          HASH=$(printf '%s' "$ROOT_PASSWORD" | openssl passwd -6 -stdin)
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/99-custom <<'EOF'
+          #!/bin/sh
+          sed -i 's|^root:[^:]*:|root:__HASH__:|' /etc/shadow
+          ZONE=$(uci show firewall | sed -n "s/^firewall\.\(.*\)\.name='wan'$/\1/p")
+          uci set firewall.$ZONE.input='ACCEPT'
+          uci commit firewall
+          exit 0
+          EOF
+          sed -i "s|__HASH__|$HASH|" files/etc/uci-defaults/99-custom
+
+      - name: Build firmware
+        working-directory: ib
+        run: |
+          # Tanda "-" artinya paket dibuang
+          PACKAGES="
+            openssh-sftp-server
+            
+            -ppp -ppp-mod-pppoe
+            -odhcp6c -odhcpd-ipv6only
+            -kmod-nft-offload
+          "
+          make image PROFILE="$PROFILE" PACKAGES="$(echo $PACKAGES)" FILES="$GITHUB_WORKSPACE/files"
+
+      - name: Upload hasil
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-rt-n14u-minimal
+          path: ib/bin/targets/ramips/mt7620/*
+          if-no-files-found: error
