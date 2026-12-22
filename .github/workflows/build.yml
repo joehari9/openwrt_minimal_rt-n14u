@@ -62,7 +62,13 @@ jobs:
           if grep -q '^CONFIG_PACKAGE_unbound=' .config; then
             sed -i '/^CONFIG_PACKAGE_unbound=/d' .config
           fi
-          if ! grep -q '^# CONFIG_PACKAGE_unbound is not set
+          # Paksa unbound nonaktif setelah feed terpasang dan simbol Kconfig dikenal.
+          sed -i '/CONFIG_PACKAGE_unbound/d' .config
+          echo '# CONFIG_PACKAGE_unbound is not set' >> .config
+          make defconfig
+
+          echo 'Status konfigurasi unbound:'
+          grep 'CONFIG_PACKAGE_unbound' .config || true
           # openNDS v11.2.0 dibangun sebagai paket lokal.
           mkdir -p package/opennds/patches
           cp "$GITHUB_WORKSPACE/package/opennds/Makefile" package/opennds/Makefile
