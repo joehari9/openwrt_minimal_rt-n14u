@@ -66,7 +66,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/patches/opennds/100-auth-restore-positive-session.patch" \
             package/opennds/patches/100-auth-restore-positive-session.patch
 
-          make package/feeds/packages/libmicrohttpd/compile V=s
+          make package/libmicrohttpd/compile V=s
           make package/opennds/compile V=s
 
           OPENNDS_APK=$(find bin/packages -type f -name 'opennds-11.2.0-r2.apk' | head -n 1)
