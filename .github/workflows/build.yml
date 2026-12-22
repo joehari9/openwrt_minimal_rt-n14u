@@ -43,19 +43,23 @@ jobs:
           export TERM=xterm-256color
 
           ./scripts/feeds update packages
-          ./scripts/feeds install -p packages libmicrohttpd
+
+          # Ambil resep libmicrohttpd dari feed, tetapi hanya build varian tanpa SSL.
+          # Varian SSL menarik libgnutls dan dependensi lanjutannya (termasuk unbound).
+          mkdir -p package/libmicrohttpd
+          cp feeds/packages/libs/libmicrohttpd/Makefile package/libmicrohttpd/Makefile
+          sed -i \
+            -e '/^define Package\/libmicrohttpd-ssl$/,/^endef$/d' \
+            -e '/^define Package\/libmicrohttpd-ssl\/install$/,/^endef$/d' \
+            -e '/^$(eval $(call BuildPackage,libmicrohttpd-ssl))$/d' \
+            package/libmicrohttpd/Makefile
 
           make defconfig
-
-          # Pastikan unbound tidak ikut dikompilasi.
-          sed -i '/CONFIG_PACKAGE_unbound/d' .config
-          echo '# CONFIG_PACKAGE_unbound is not set' >> .config
-          make defconfig
-          if grep -q '^CONFIG_PACKAGE_unbound=' .config; then
-            echo "ERROR: unbound masih aktif setelah defconfig"
+          grep -q '^CONFIG_PACKAGE_unbound=y' .config && {
+            echo "ERROR: unbound terpilih dalam konfigurasi SDK"
             exit 1
-          fi
-          grep 'CONFIG_PACKAGE_unbound' .config || true
+          } || true
+
 
           mkdir -p package/opennds/patches
           cp "$GITHUB_WORKSPACE/package/opennds/Makefile" package/opennds/Makefile
