@@ -55,13 +55,14 @@ jobs:
 
           # Siapkan konfigurasi SDK setelah feed terpasang.
           make defconfig
+          if grep -q '^CONFIG_PACKAGE_unbound=' .config; then
+            echo 'ERROR: unbound masih aktif setelah defconfig.'
+            exit 1
+          fi
 
           # unbound tidak diperlukan oleh openNDS/libmicrohttpd-no-ssl.
           # Nonaktifkan setelah feed terpasang agar Kconfig tidak mengabaikan
           # simbol paket yang sebelumnya belum dikenal.
-          if grep -q '^CONFIG_PACKAGE_unbound=' .config; then
-            sed -i '/^CONFIG_PACKAGE_unbound=/d' .config
-          fi
           # Paksa unbound nonaktif setelah feed terpasang dan simbol Kconfig dikenal.
           sed -i '/CONFIG_PACKAGE_unbound/d' .config
           echo '# CONFIG_PACKAGE_unbound is not set' >> .config
