@@ -47,20 +47,19 @@ jobs:
         run: |
           set -eu
 
-          # Ambil package feed resmi yang cocok dengan SDK OpenWrt 25.12.
+          # Ambil dependency libmicrohttpd dari feed resmi.
           ./scripts/feeds update packages
-          ./scripts/feeds install -p packages libmicrohttpd opennds
+          ./scripts/feeds install -p packages libmicrohttpd
 
-          # Patch hanya mengubah pemulihan sesi yang masih memiliki waktu positif.
-          mkdir -p feeds/packages/net/opennds/patches
+          # openNDS v11.2.0 dibangun sebagai paket lokal.
+          # Ini menghindari asumsi lokasi opennds di dalam feeds/packages.
+          mkdir -p package/opennds/patches
+          cp "$GITHUB_WORKSPACE/package/opennds/Makefile" package/opennds/Makefile
           cp "$GITHUB_WORKSPACE/patches/opennds/100-auth-restore-positive-session.patch" \
-            feeds/packages/net/opennds/patches/100-auth-restore-positive-session.patch
-
-          # Bedakan paket hasil patch dari openNDS bawaan repositori.
-          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=2/' feeds/packages/net/opennds/Makefile
+            package/opennds/patches/100-auth-restore-positive-session.patch
 
           make package/feeds/packages/libmicrohttpd/compile V=s
-          make package/feeds/packages/opennds/compile V=s
+          make package/opennds/compile V=s
 
           OPENNDS_APK=$(find bin/packages -type f -name 'opennds-11.2.0-r2.apk' | head -n 1)
           MHD_APK=$(find bin/packages -type f -name 'libmicrohttpd-no-ssl-*.apk' | head -n 1)
