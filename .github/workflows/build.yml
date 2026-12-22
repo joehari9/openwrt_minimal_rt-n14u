@@ -79,6 +79,7 @@ jobs:
         run: |
           set -eu
           # Wajib: WAN terbuka tanpa password = siapa pun bisa mencoba login root.
+          ROOT_PASSWORD="${ROOT_PASSWORD:-}"
           if [ ${#ROOT_PASSWORD} -lt 12 ]; then
             echo "Secret ROOT_PASSWORD belum ada atau kurang dari 12 karakter"
             exit 1
