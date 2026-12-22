@@ -1,4 +1,4 @@
-name: OpenWrt RT-N14U minimal
+name: OpenWrt RT-N14U + LuCI + openNDS 11.2.0
 
 on:
   workflow_dispatch:
@@ -6,31 +6,79 @@ on:
 env:
   VERSION: "25.12.7"
   PROFILE: asus_rt-n14u
+  MAX_FIRMWARE_BYTES: "8060928"
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Install dependensi
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential libncurses-dev zlib1g-dev \
-            gawk gettext libssl-dev xsltproc rsync wget unzip python3 zstd file
+            gawk gettext libssl-dev xsltproc rsync wget unzip python3 zstd file \
+            curl git
 
-      - name: Download ImageBuilder + cek checksum
+      - name: Download SDK + ImageBuilder dan verifikasi checksum
         run: |
+          set -eu
           BASE="https://downloads.openwrt.org/releases/$VERSION/targets/ramips/mt7620"
           IB="openwrt-imagebuilder-$VERSION-ramips-mt7620.Linux-x86_64.tar.zst"
-          wget -q "$BASE/$IB" "$BASE/sha256sums"
+          SDK=$(curl -fsSL "$BASE/" | grep -oE "openwrt-sdk-$VERSION-ramips-mt7620_gcc-[0-9.]+_musl.Linux-x86_64.tar.zst" | head -n 1)
+
+          if [ -z "$SDK" ]; then
+            echo "SDK untuk OpenWrt $VERSION tidak ditemukan."
+            exit 1
+          fi
+
+          wget -q "$BASE/$IB" "$BASE/$SDK" "$BASE/sha256sums"
           grep "$IB" sha256sums | sha256sum -c -
-          mkdir ib
+          grep "$SDK" sha256sums | sha256sum -c -
+
+          mkdir ib sdk
           tar --zstd -xf "$IB" -C ib --strip-components=1
+          tar --zstd -xf "$SDK" -C sdk --strip-components=1
+
+      - name: Build openNDS 11.2.0 dengan patch auth_restore
+        working-directory: sdk
+        run: |
+          set -eu
+
+          # Ambil package feed resmi yang cocok dengan SDK OpenWrt 25.12.
+          ./scripts/feeds update packages
+          ./scripts/feeds install -p packages libmicrohttpd opennds
+
+          # Patch hanya mengubah pemulihan sesi yang masih memiliki waktu positif.
+          mkdir -p feeds/packages/net/opennds/patches
+          cp "$GITHUB_WORKSPACE/patches/opennds/100-auth-restore-positive-session.patch" \
+            feeds/packages/net/opennds/patches/100-auth-restore-positive-session.patch
+
+          # Bedakan paket hasil patch dari openNDS bawaan repositori.
+          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=2/' feeds/packages/net/opennds/Makefile
+
+          make package/feeds/packages/libmicrohttpd/compile V=s
+          make package/feeds/packages/opennds/compile V=s
+
+          OPENNDS_IPK=$(find bin/packages -type f -name 'opennds_11.2.0-2_*.ipk' | head -n 1)
+          MHD_IPK=$(find bin/packages -type f -name 'libmicrohttpd-no-ssl_*.ipk' | head -n 1)
+
+          test -n "$OPENNDS_IPK"
+          test -n "$MHD_IPK"
+          mkdir -p "$GITHUB_WORKSPACE/ib/packages"
+          cp "$OPENNDS_IPK" "$MHD_IPK" "$GITHUB_WORKSPACE/ib/packages/"
+
+          echo "Paket openNDS hasil patch:"
+          ls -lh "$OPENNDS_IPK" "$MHD_IPK"
 
       - name: Siapkan konfigurasi boot pertama
         env:
           ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
         run: |
-          # Wajib: WAN terbuka tanpa password = siapa pun bisa jadi root
+          set -eu
+          # Wajib: WAN terbuka tanpa password = siapa pun bisa mencoba login root.
           if [ ${#ROOT_PASSWORD} -lt 12 ]; then
             echo "Secret ROOT_PASSWORD belum ada atau kurang dari 12 karakter"
             exit 1
@@ -47,22 +95,60 @@ jobs:
           EOF
           sed -i "s|__HASH__|$HASH|" files/etc/uci-defaults/99-custom
 
-      - name: Build firmware
+      - name: Buat indeks paket lokal ImageBuilder
         working-directory: ib
         run: |
-          # Tanda "-" artinya paket dibuang
+          set -eu
+          make package_index
+
+      - name: Build firmware LuCI + openNDS
+        working-directory: ib
+        run: |
+          set -eu
           PACKAGES="
+            luci
+            opennds
             openssh-sftp-server
-            
+            -nodogsplash
             -ppp -ppp-mod-pppoe
             -odhcp6c -odhcpd-ipv6only
             -kmod-nft-offload
           "
           make image PROFILE="$PROFILE" PACKAGES="$(echo $PACKAGES)" FILES="$GITHUB_WORKSPACE/files"
 
+      - name: Periksa ukuran image untuk flash 8 MB
+        run: |
+          set -eu
+          LIMIT="$MAX_FIRMWARE_BYTES"
+          FOUND=0
+          {
+            echo "## Pemeriksaan ukuran firmware"
+            echo
+            echo "Batas partisi firmware BL401 8 MiB: $LIMIT byte."
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for IMAGE in ib/bin/targets/ramips/mt7620/*asus_rt-n14u*squashfs-sysupgrade.bin; do
+            [ -f "$IMAGE" ] || continue
+            FOUND=1
+            SIZE=$(stat -c '%s' "$IMAGE")
+            echo "$(basename "$IMAGE"): $SIZE byte"
+            if [ "$SIZE" -le "$LIMIT" ]; then
+              echo "- **$(basename "$IMAGE")**: $SIZE byte — masuk batas partisi 8 MiB." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- **$(basename "$IMAGE")**: $SIZE byte — MELEBIHI batas partisi 8 MiB; perlu flash lebih besar dan layout yang sesuai." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+          if [ "$FOUND" -eq 0 ]; then
+            echo "Image sysupgrade ASUS RT-N14U tidak ditemukan."
+            exit 1
+          fi
+
       - name: Upload hasil
         uses: actions/upload-artifact@v4
         with:
-          name: openwrt-rt-n14u-minimal
-          path: ib/bin/targets/ramips/mt7620/*
+          name: openwrt-rt-n14u-luci-opennds-11.2.0
+          path: |
+            ib/bin/targets/ramips/mt7620/*
           if-no-files-found: error
