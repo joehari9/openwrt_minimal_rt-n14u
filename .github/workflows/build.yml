@@ -47,6 +47,12 @@ jobs:
         run: |
           set -eu
 
+          # SDK build berjalan tanpa terminal interaktif di GitHub Actions.
+          export TERM=xterm-256color
+
+          # Buat konfigurasi SDK non-interaktif sebelum kompilasi paket.
+          make defconfig
+
           # Ambil dependency libmicrohttpd dari feed resmi.
           ./scripts/feeds update packages
           ./scripts/feeds install -p packages libmicrohttpd
