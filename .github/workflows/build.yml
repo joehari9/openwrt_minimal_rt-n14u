@@ -1,6 +1,6 @@
 name: OpenWrt RT-N14U + LuCI + openNDS 11.2.0
 
-on:
+'on':
   workflow_dispatch:
 
 env:
@@ -22,22 +22,16 @@ jobs:
             gawk gettext libssl-dev xsltproc rsync wget unzip python3 zstd file \
             curl git
 
-      - name: Download SDK + ImageBuilder dan verifikasi checksum
+      - name: Download SDK dan ImageBuilder
         run: |
           set -eu
           BASE="https://downloads.openwrt.org/releases/$VERSION/targets/ramips/mt7620"
           IB="openwrt-imagebuilder-$VERSION-ramips-mt7620.Linux-x86_64.tar.zst"
           SDK=$(curl -fsSL "$BASE/" | grep -oE "openwrt-sdk-$VERSION-ramips-mt7620_gcc-[0-9.]+_musl.Linux-x86_64.tar.zst" | head -n 1)
-
-          if [ -z "$SDK" ]; then
-            echo "SDK untuk OpenWrt $VERSION tidak ditemukan."
-            exit 1
-          fi
-
+          test -n "$SDK"
           wget -q "$BASE/$IB" "$BASE/$SDK" "$BASE/sha256sums"
           grep "$IB" sha256sums | sha256sum -c -
           grep "$SDK" sha256sums | sha256sum -c -
-
           mkdir ib sdk
           tar --zstd -xf "$IB" -C ib --strip-components=1
           tar --zstd -xf "$SDK" -C sdk --strip-components=1
@@ -48,29 +42,21 @@ jobs:
           set -eu
           export TERM=xterm-256color
 
-          # Ambil dan daftarkan feed terlebih dahulu agar seluruh simbol
-          # CONFIG_PACKAGE_* sudah dikenal oleh Kconfig SDK.
           ./scripts/feeds update packages
           ./scripts/feeds install -p packages libmicrohttpd
 
-          # Siapkan konfigurasi SDK setelah feed terpasang.
           make defconfig
 
-          # unbound tidak diperlukan oleh openNDS/libmicrohttpd-no-ssl.
-          # Nonaktifkan setelah feed terpasang agar Kconfig tidak mengabaikan
-          # simbol paket yang sebelumnya belum dikenal.
-          # Paksa unbound nonaktif setelah feed terpasang dan simbol Kconfig dikenal.
+          # Pastikan unbound tidak ikut dikompilasi.
           sed -i '/CONFIG_PACKAGE_unbound/d' .config
           echo '# CONFIG_PACKAGE_unbound is not set' >> .config
           make defconfig
           if grep -q '^CONFIG_PACKAGE_unbound=' .config; then
-            echo 'ERROR: unbound masih aktif setelah defconfig.'
+            echo "ERROR: unbound masih aktif setelah defconfig"
             exit 1
           fi
-
-          echo 'Status konfigurasi unbound:'
           grep 'CONFIG_PACKAGE_unbound' .config || true
-          # openNDS v11.2.0 dibangun sebagai paket lokal.
+
           mkdir -p package/opennds/patches
           cp "$GITHUB_WORKSPACE/package/opennds/Makefile" package/opennds/Makefile
           cp "$GITHUB_WORKSPACE/patches/opennds/100-auth-restore-positive-session.patch" \
@@ -81,13 +67,10 @@ jobs:
 
           OPENNDS_APK=$(find bin/packages -type f -name 'opennds-11.2.0-r2.apk' | head -n 1)
           MHD_APK=$(find bin/packages -type f -name 'libmicrohttpd-no-ssl-*.apk' | head -n 1)
-
           test -n "$OPENNDS_APK"
           test -n "$MHD_APK"
           mkdir -p "$GITHUB_WORKSPACE/ib/packages"
           cp "$OPENNDS_APK" "$MHD_APK" "$GITHUB_WORKSPACE/ib/packages/"
-
-          echo "Paket APK openNDS hasil patch:"
           ls -lh "$OPENNDS_APK" "$MHD_APK"
 
       - name: Siapkan konfigurasi boot pertama
@@ -105,7 +88,7 @@ jobs:
           cat > files/etc/uci-defaults/99-custom <<'EOF'
           #!/bin/sh
           sed -i 's|^root:[^:]*:|root:__HASH__:|' /etc/shadow
-          ZONE=$(uci show firewall | sed -n "s/^firewall\.\(.*\)\.name='wan'$/\1/p")
+          ZONE=$(uci show firewall | sed -n "s/^firewall\\.\\(.*\\)\\.name='wan'$/\\1/p")
           uci set firewall.$ZONE.input='ACCEPT'
           uci commit firewall
           exit 0
@@ -122,41 +105,27 @@ jobs:
         working-directory: ib
         run: |
           set -eu
-          PACKAGES="
-            luci
-            opennds
-            openssh-sftp-server
-            -nodogsplash
-            -ppp -ppp-mod-pppoe
-            -odhcp6c -odhcpd-ipv6only
-            -kmod-nft-offload
-          "
-          make image PROFILE="$PROFILE" PACKAGES="$(echo $PACKAGES)" FILES="$GITHUB_WORKSPACE/files"
+          PACKAGES="luci opennds openssh-sftp-server -nodogsplash -ppp -ppp-mod-pppoe -odhcp6c -odhcpd-ipv6only -kmod-nft-offload"
+          make image PROFILE="$PROFILE" PACKAGES="$PACKAGES" FILES="$GITHUB_WORKSPACE/files"
 
       - name: Periksa ukuran image untuk flash 8 MB
         run: |
           set -eu
           LIMIT="$MAX_FIRMWARE_BYTES"
           FOUND=0
-          {
-            echo "## Pemeriksaan ukuran firmware"
-            echo
-            echo "Batas partisi firmware BL401 8 MiB: $LIMIT byte."
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-
+          echo "## Pemeriksaan ukuran firmware" >> "$GITHUB_STEP_SUMMARY"
+          echo "Batas partisi firmware BL401: $LIMIT byte." >> "$GITHUB_STEP_SUMMARY"
           for IMAGE in ib/bin/targets/ramips/mt7620/*asus_rt-n14u*squashfs-sysupgrade.bin; do
             [ -f "$IMAGE" ] || continue
             FOUND=1
             SIZE=$(stat -c '%s' "$IMAGE")
             echo "$(basename "$IMAGE"): $SIZE byte"
             if [ "$SIZE" -le "$LIMIT" ]; then
-              echo "- **$(basename "$IMAGE")**: $SIZE byte — masuk batas partisi 8 MiB." >> "$GITHUB_STEP_SUMMARY"
+              echo "- $(basename "$IMAGE"): $SIZE byte — di bawah batas partisi." >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "- **$(basename "$IMAGE")**: $SIZE byte — MELEBIHI batas partisi 8 MiB; perlu flash lebih besar dan layout yang sesuai." >> "$GITHUB_STEP_SUMMARY"
+              echo "- $(basename "$IMAGE"): $SIZE byte — MELEBIHI batas partisi; perlu flash lebih besar dan layout sesuai." >> "$GITHUB_STEP_SUMMARY"
             fi
           done
-
           if [ "$FOUND" -eq 0 ]; then
             echo "Image sysupgrade ASUS RT-N14U tidak ditemukan."
             exit 1
@@ -166,113 +135,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: openwrt-rt-n14u-luci-opennds-11.2.0
-          path: |
-            ib/bin/targets/ramips/mt7620/*
-          if-no-files-found: error
- .config; then
-            echo '# CONFIG_PACKAGE_unbound is not set' >> .config
-          fi
-          make defconfig
-
-          echo "Status konfigurasi unbound:"
-          grep -E '^(CONFIG_PACKAGE_unbound=|# CONFIG_PACKAGE_unbound is not set)' .config || true
-
-          # openNDS v11.2.0 dibangun sebagai paket lokal.
-          mkdir -p package/opennds/patches
-          cp "$GITHUB_WORKSPACE/package/opennds/Makefile" package/opennds/Makefile
-          cp "$GITHUB_WORKSPACE/patches/opennds/100-auth-restore-positive-session.patch" \
-            package/opennds/patches/100-auth-restore-positive-session.patch
-
-          make package/feeds/packages/libmicrohttpd/compile V=s
-          make package/opennds/compile V=s
-
-          OPENNDS_APK=$(find bin/packages -type f -name 'opennds-11.2.0-r2.apk' | head -n 1)
-          MHD_APK=$(find bin/packages -type f -name 'libmicrohttpd-no-ssl-*.apk' | head -n 1)
-
-          test -n "$OPENNDS_APK"
-          test -n "$MHD_APK"
-          mkdir -p "$GITHUB_WORKSPACE/ib/packages"
-          cp "$OPENNDS_APK" "$MHD_APK" "$GITHUB_WORKSPACE/ib/packages/"
-
-          echo "Paket APK openNDS hasil patch:"
-          ls -lh "$OPENNDS_APK" "$MHD_APK"
-
-      - name: Siapkan konfigurasi boot pertama
-        env:
-          ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
-        run: |
-          set -eu
-          ROOT_PASSWORD="${ROOT_PASSWORD:-}"
-          if [ ${#ROOT_PASSWORD} -lt 12 ]; then
-            echo "Secret ROOT_PASSWORD belum ada atau kurang dari 12 karakter"
-            exit 1
-          fi
-          HASH=$(printf '%s' "$ROOT_PASSWORD" | openssl passwd -6 -stdin)
-          mkdir -p files/etc/uci-defaults
-          cat > files/etc/uci-defaults/99-custom <<'EOF'
-          #!/bin/sh
-          sed -i 's|^root:[^:]*:|root:__HASH__:|' /etc/shadow
-          ZONE=$(uci show firewall | sed -n "s/^firewall\.\(.*\)\.name='wan'$/\1/p")
-          uci set firewall.$ZONE.input='ACCEPT'
-          uci commit firewall
-          exit 0
-          EOF
-          sed -i "s|__HASH__|$HASH|" files/etc/uci-defaults/99-custom
-
-      - name: Buat indeks paket lokal ImageBuilder
-        working-directory: ib
-        run: |
-          set -eu
-          make package_index
-
-      - name: Build firmware LuCI + openNDS
-        working-directory: ib
-        run: |
-          set -eu
-          PACKAGES="
-            luci
-            opennds
-            openssh-sftp-server
-            -nodogsplash
-            -ppp -ppp-mod-pppoe
-            -odhcp6c -odhcpd-ipv6only
-            -kmod-nft-offload
-          "
-          make image PROFILE="$PROFILE" PACKAGES="$(echo $PACKAGES)" FILES="$GITHUB_WORKSPACE/files"
-
-      - name: Periksa ukuran image untuk flash 8 MB
-        run: |
-          set -eu
-          LIMIT="$MAX_FIRMWARE_BYTES"
-          FOUND=0
-          {
-            echo "## Pemeriksaan ukuran firmware"
-            echo
-            echo "Batas partisi firmware BL401 8 MiB: $LIMIT byte."
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          for IMAGE in ib/bin/targets/ramips/mt7620/*asus_rt-n14u*squashfs-sysupgrade.bin; do
-            [ -f "$IMAGE" ] || continue
-            FOUND=1
-            SIZE=$(stat -c '%s' "$IMAGE")
-            echo "$(basename "$IMAGE"): $SIZE byte"
-            if [ "$SIZE" -le "$LIMIT" ]; then
-              echo "- **$(basename "$IMAGE")**: $SIZE byte — masuk batas partisi 8 MiB." >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "- **$(basename "$IMAGE")**: $SIZE byte — MELEBIHI batas partisi 8 MiB; perlu flash lebih besar dan layout yang sesuai." >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
-
-          if [ "$FOUND" -eq 0 ]; then
-            echo "Image sysupgrade ASUS RT-N14U tidak ditemukan."
-            exit 1
-          fi
-
-      - name: Upload hasil
-        uses: actions/upload-artifact@v4
-        with:
-          name: openwrt-rt-n14u-luci-opennds-11.2.0
-          path: |
-            ib/bin/targets/ramips/mt7620/*
+          path: ib/bin/targets/ramips/mt7620/*
           if-no-files-found: error
