@@ -62,16 +62,16 @@ jobs:
           make package/feeds/packages/libmicrohttpd/compile V=s
           make package/feeds/packages/opennds/compile V=s
 
-          OPENNDS_IPK=$(find bin/packages -type f -name 'opennds_11.2.0-2_*.ipk' | head -n 1)
-          MHD_IPK=$(find bin/packages -type f -name 'libmicrohttpd-no-ssl_*.ipk' | head -n 1)
+          OPENNDS_APK=$(find bin/packages -type f -name 'opennds-11.2.0-r2.apk' | head -n 1)
+          MHD_APK=$(find bin/packages -type f -name 'libmicrohttpd-no-ssl-*.apk' | head -n 1)
 
-          test -n "$OPENNDS_IPK"
-          test -n "$MHD_IPK"
+          test -n "$OPENNDS_APK"
+          test -n "$MHD_APK"
           mkdir -p "$GITHUB_WORKSPACE/ib/packages"
-          cp "$OPENNDS_IPK" "$MHD_IPK" "$GITHUB_WORKSPACE/ib/packages/"
+          cp "$OPENNDS_APK" "$MHD_APK" "$GITHUB_WORKSPACE/ib/packages/"
 
-          echo "Paket openNDS hasil patch:"
-          ls -lh "$OPENNDS_IPK" "$MHD_IPK"
+          echo "Paket APK openNDS hasil patch:"
+          ls -lh "$OPENNDS_APK" "$MHD_APK"
 
       - name: Siapkan konfigurasi boot pertama
         env:
