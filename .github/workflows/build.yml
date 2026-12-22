@@ -48,22 +48,127 @@ jobs:
           set -eu
           export TERM=xterm-256color
 
-          # Siapkan konfigurasi SDK secara non-interaktif.
+          # Ambil dan daftarkan feed terlebih dahulu agar seluruh simbol
+          # CONFIG_PACKAGE_* sudah dikenal oleh Kconfig SDK.
+          ./scripts/feeds update packages
+          ./scripts/feeds install -p packages libmicrohttpd
+
+          # Siapkan konfigurasi SDK setelah feed terpasang.
           make defconfig
 
-          # Jangan ikut membangun unbound yang tidak diperlukan untuk portal
-          # dan dapat memicu kebutuhan OpenSSL pada konfigurasi SDK.
+          # unbound tidak diperlukan oleh openNDS/libmicrohttpd-no-ssl.
+          # Nonaktifkan setelah feed terpasang agar Kconfig tidak mengabaikan
+          # simbol paket yang sebelumnya belum dikenal.
           if grep -q '^CONFIG_PACKAGE_unbound=' .config; then
             sed -i '/^CONFIG_PACKAGE_unbound=/d' .config
           fi
-          if ! grep -q '^# CONFIG_PACKAGE_unbound is not set$' .config; then
+          if ! grep -q '^# CONFIG_PACKAGE_unbound is not set
+          # openNDS v11.2.0 dibangun sebagai paket lokal.
+          mkdir -p package/opennds/patches
+          cp "$GITHUB_WORKSPACE/package/opennds/Makefile" package/opennds/Makefile
+          cp "$GITHUB_WORKSPACE/patches/opennds/100-auth-restore-positive-session.patch" \
+            package/opennds/patches/100-auth-restore-positive-session.patch
+
+          make package/feeds/packages/libmicrohttpd/compile V=s
+          make package/opennds/compile V=s
+
+          OPENNDS_APK=$(find bin/packages -type f -name 'opennds-11.2.0-r2.apk' | head -n 1)
+          MHD_APK=$(find bin/packages -type f -name 'libmicrohttpd-no-ssl-*.apk' | head -n 1)
+
+          test -n "$OPENNDS_APK"
+          test -n "$MHD_APK"
+          mkdir -p "$GITHUB_WORKSPACE/ib/packages"
+          cp "$OPENNDS_APK" "$MHD_APK" "$GITHUB_WORKSPACE/ib/packages/"
+
+          echo "Paket APK openNDS hasil patch:"
+          ls -lh "$OPENNDS_APK" "$MHD_APK"
+
+      - name: Siapkan konfigurasi boot pertama
+        env:
+          ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
+        run: |
+          set -eu
+          ROOT_PASSWORD="${ROOT_PASSWORD:-}"
+          if [ ${#ROOT_PASSWORD} -lt 12 ]; then
+            echo "Secret ROOT_PASSWORD belum ada atau kurang dari 12 karakter"
+            exit 1
+          fi
+          HASH=$(printf '%s' "$ROOT_PASSWORD" | openssl passwd -6 -stdin)
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/99-custom <<'EOF'
+          #!/bin/sh
+          sed -i 's|^root:[^:]*:|root:__HASH__:|' /etc/shadow
+          ZONE=$(uci show firewall | sed -n "s/^firewall\.\(.*\)\.name='wan'$/\1/p")
+          uci set firewall.$ZONE.input='ACCEPT'
+          uci commit firewall
+          exit 0
+          EOF
+          sed -i "s|__HASH__|$HASH|" files/etc/uci-defaults/99-custom
+
+      - name: Buat indeks paket lokal ImageBuilder
+        working-directory: ib
+        run: |
+          set -eu
+          make package_index
+
+      - name: Build firmware LuCI + openNDS
+        working-directory: ib
+        run: |
+          set -eu
+          PACKAGES="
+            luci
+            opennds
+            openssh-sftp-server
+            -nodogsplash
+            -ppp -ppp-mod-pppoe
+            -odhcp6c -odhcpd-ipv6only
+            -kmod-nft-offload
+          "
+          make image PROFILE="$PROFILE" PACKAGES="$(echo $PACKAGES)" FILES="$GITHUB_WORKSPACE/files"
+
+      - name: Periksa ukuran image untuk flash 8 MB
+        run: |
+          set -eu
+          LIMIT="$MAX_FIRMWARE_BYTES"
+          FOUND=0
+          {
+            echo "## Pemeriksaan ukuran firmware"
+            echo
+            echo "Batas partisi firmware BL401 8 MiB: $LIMIT byte."
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for IMAGE in ib/bin/targets/ramips/mt7620/*asus_rt-n14u*squashfs-sysupgrade.bin; do
+            [ -f "$IMAGE" ] || continue
+            FOUND=1
+            SIZE=$(stat -c '%s' "$IMAGE")
+            echo "$(basename "$IMAGE"): $SIZE byte"
+            if [ "$SIZE" -le "$LIMIT" ]; then
+              echo "- **$(basename "$IMAGE")**: $SIZE byte — masuk batas partisi 8 MiB." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- **$(basename "$IMAGE")**: $SIZE byte — MELEBIHI batas partisi 8 MiB; perlu flash lebih besar dan layout yang sesuai." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+          if [ "$FOUND" -eq 0 ]; then
+            echo "Image sysupgrade ASUS RT-N14U tidak ditemukan."
+            exit 1
+          fi
+
+      - name: Upload hasil
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-rt-n14u-luci-opennds-11.2.0
+          path: |
+            ib/bin/targets/ramips/mt7620/*
+          if-no-files-found: error
+ .config; then
             echo '# CONFIG_PACKAGE_unbound is not set' >> .config
           fi
           make defconfig
 
-          # Ambil dependency libmicrohttpd dari feed resmi.
-          ./scripts/feeds update packages
-          ./scripts/feeds install -p packages libmicrohttpd
+          echo "Status konfigurasi unbound:"
+          grep -E '^(CONFIG_PACKAGE_unbound=|# CONFIG_PACKAGE_unbound is not set)' .config || true
 
           # openNDS v11.2.0 dibangun sebagai paket lokal.
           mkdir -p package/opennds/patches
