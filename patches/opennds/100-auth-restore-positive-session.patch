@@ -1,6 +1,6 @@
 --- a/forward_authentication_service/libs/libopennds.sh
 +++ b/forward_authentication_service/libs/libopennds.sh
-@@ -1928,11 +1928,10 @@
+@@ -1926,11 +1926,10 @@
  		now=$(date +%s)
  		session_end="$(echo "$client" | awk -F"=" '{printf("%s", $2)}')"
  
